@@ -105,6 +105,11 @@ class UsdFrameView(BaseFrameView):
                     )
 
         self._ALL_INDICES = list(range(len(self._prims)))
+        self._pose_attrs = (
+            [(prim.GetAttribute("xformOp:translate"), prim.GetAttribute("xformOp:orient")) for prim in self._prims]
+            if validate_xform_ops
+            else None
+        )
 
     # ------------------------------------------------------------------
     # Properties
@@ -238,10 +243,18 @@ class UsdFrameView(BaseFrameView):
                     local_pos = world_pos
                     local_quat = world_quat
 
-                if local_pos is not None:
-                    prim.GetAttribute("xformOp:translate").Set(local_pos)
-                if local_quat is not None:
-                    prim.GetAttribute("xformOp:orient").Set(local_quat)
+                if self._pose_attrs is None:
+                    # Unvalidated views can be constructed before pose ops are authored.
+                    if local_pos is not None:
+                        prim.GetAttribute("xformOp:translate").Set(local_pos)
+                    if local_quat is not None:
+                        prim.GetAttribute("xformOp:orient").Set(local_quat)
+                else:
+                    translate, orient = self._pose_attrs[prim_idx]
+                    if local_pos is not None:
+                        translate.Set(local_pos)
+                    if local_quat is not None:
+                        orient.Set(local_quat)
 
     def _apply_local_pose_write(
         self,

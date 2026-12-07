@@ -297,3 +297,39 @@ def test_with_franka_robots(device):
 
     ret_pos = view.get_world_poses()[0].torch
     torch.testing.assert_close(ret_pos, new_pos, atol=1e-5, rtol=0)
+
+
+@pytest.mark.parametrize("device", USD_ONLY_DEVICES)
+def test_world_pose_sibling_subset_after_parent_edit(device):
+    """Siblings share the parent transform within one write, not across writes."""
+    stage = sim_utils.get_current_stage()
+    sim_utils.create_prim("/World/Shared", "Xform", translation=PARENT_POS, stage=stage)
+    for name in ("Child_0", "Child_1", "Child_2"):
+        sim_utils.create_prim(f"/World/Shared/{name}", "Xform", stage=stage)
+    view = FrameView("/World/Shared/Child_[^/]*", device=device)
+    indices = wp.array([0, 2], dtype=wp.int32, device=device)
+    pos = wp.array([[1.0, 0.0, 2.0], [3.0, 0.0, 4.0]], dtype=wp.vec3f, device=device)
+    quat = wp.array([[0.0, 0.0, 0.0, 1.0]] * 2, dtype=wp.vec4f, device=device)
+    view.set_world_poses(pos, quat, indices=indices)
+    parent = stage.GetPrimAtPath("/World/Shared")
+    parent.GetAttribute("xformOp:translate").Set(Gf.Vec3d(10.0, 0.0, 1.0))
+    view.set_world_poses(pos, quat, indices=indices)
+    actual, orientation = view.get_world_poses(indices)
+    torch.testing.assert_close(actual.torch, wp.to_torch(pos))
+    torch.testing.assert_close(orientation.torch, wp.to_torch(quat))
+    all_positions, _ = view.get_world_poses()
+    torch.testing.assert_close(all_positions.torch[1], torch.tensor([10.0, 0.0, 1.0], device=device))
+
+
+@pytest.mark.parametrize("device", USD_ONLY_DEVICES)
+def test_unvalidated_view_can_find_pose_ops_authored_later(device):
+    """A view that opts out of standardization can bind newly-authored ops."""
+    stage = sim_utils.get_current_stage()
+    xform = UsdGeom.Xform.Define(stage, "/DeferredPose")
+    view = FrameView("/DeferredPose", device=device, validate_xform_ops=False, stage=stage)
+    xform.AddTranslateOp()
+    xform.AddOrientOp(precision=UsdGeom.XformOp.PrecisionDouble)
+    position = wp.array([[3.0, 1.0, -2.0]], dtype=wp.vec3f, device=device)
+    view.set_world_poses(positions=position)
+    got, _ = view.get_world_poses()
+    torch.testing.assert_close(got.torch, wp.to_torch(position))
