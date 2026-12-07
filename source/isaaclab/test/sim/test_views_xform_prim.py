@@ -300,8 +300,8 @@ def test_with_franka_robots(device):
 
 
 @pytest.mark.parametrize("device", USD_ONLY_DEVICES)
-def test_world_pose_sibling_subset_after_parent_edit(device):
-    """Siblings share the parent transform within one write, not across writes."""
+def test_world_pose_validated_view_reuses_attributes_after_parent_edit(device, monkeypatch):
+    """A validated world-pose write avoids repeated pose-attribute resolution."""
     stage = sim_utils.get_current_stage()
     sim_utils.create_prim("/World/Shared", "Xform", translation=PARENT_POS, stage=stage)
     for name in ("Child_0", "Child_1", "Child_2"):
@@ -313,7 +313,20 @@ def test_world_pose_sibling_subset_after_parent_edit(device):
     view.set_world_poses(pos, quat, indices=indices)
     parent = stage.GetPrimAtPath("/World/Shared")
     parent.GetAttribute("xformOp:translate").Set(Gf.Vec3d(10.0, 0.0, 1.0))
-    view.set_world_poses(pos, quat, indices=indices)
+    # Count public USD lookups, without depending on the view's cache layout.
+    # Keep the actual write and check its world-space result below.
+    get_attribute = type(parent).GetAttribute
+    pose_lookups = []
+
+    def track_pose_lookup(prim, name):
+        if name in {"xformOp:translate", "xformOp:orient"}:
+            pose_lookups.append(name)
+        return get_attribute(prim, name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(parent), "GetAttribute", track_pose_lookup)
+        view.set_world_poses(pos, quat, indices=indices)
+    assert not pose_lookups, "Validated world-pose writes should reuse pose attribute handles"
     actual, orientation = view.get_world_poses(indices)
     torch.testing.assert_close(actual.torch, wp.to_torch(pos))
     torch.testing.assert_close(orientation.torch, wp.to_torch(quat))
